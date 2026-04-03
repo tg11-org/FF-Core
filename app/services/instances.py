@@ -92,11 +92,12 @@ class InstanceService:
         db.flush()
 
         # Enqueue job to queue/broker
-        enqueue_instance_operation(
+        if not enqueue_instance_operation(
             job_id=str(job.id),
             operation=JobType.PROVISION_INSTANCE,
             payload=job.payload_json,
-        )
+        ):
+            raise RuntimeError("Failed to enqueue provision job")
 
         # Commit transaction
         db.commit()
@@ -198,13 +199,15 @@ class InstanceService:
             ),
         )
         db.add(job)
-        db.commit()
 
-        enqueue_instance_operation(
+        if not enqueue_instance_operation(
             job_id=str(job.id),
             operation=JobType.DELETE_INSTANCE,
             payload=job.payload_json,
-        )
+        ):
+            raise RuntimeError("Failed to enqueue delete job")
+
+        db.commit()
 
         return job
 
@@ -245,13 +248,15 @@ class InstanceService:
             ),
         )
         db.add(job)
-        db.commit()
 
-        enqueue_instance_operation(
+        if not enqueue_instance_operation(
             job_id=str(job.id),
             operation=JobType.START_INSTANCE,
             payload=job.payload_json,
-        )
+        ):
+            raise RuntimeError("Failed to enqueue start job")
+
+        db.commit()
 
         return job
 
@@ -292,13 +297,15 @@ class InstanceService:
             ),
         )
         db.add(job)
-        db.commit()
 
-        enqueue_instance_operation(
+        if not enqueue_instance_operation(
             job_id=str(job.id),
             operation=JobType.STOP_INSTANCE,
             payload=job.payload_json,
-        )
+        ):
+            raise RuntimeError("Failed to enqueue stop job")
+
+        db.commit()
 
         return job
 
@@ -339,13 +346,15 @@ class InstanceService:
             ),
         )
         db.add(job)
-        db.commit()
 
-        enqueue_instance_operation(
+        if not enqueue_instance_operation(
             job_id=str(job.id),
             operation=JobType.REBOOT_INSTANCE,
             payload=job.payload_json,
-        )
+        ):
+            raise RuntimeError("Failed to enqueue reboot job")
+
+        db.commit()
 
         return job
 

@@ -1,4 +1,5 @@
 """Alembic environment configuration."""
+import os
 from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config
@@ -20,9 +21,28 @@ from app.db import models  # noqa: F401
 target_metadata = Base.metadata
 
 
+def _resolve_database_url() -> str:
+    """Resolve database URL from env or alembic config sections."""
+    env_url = os.getenv("DATABASE_URL", "").strip()
+    if env_url:
+        return env_url
+
+    main_url = config.get_main_option("sqlalchemy.url")
+    if main_url:
+        return main_url
+
+    sqlalchemy_section = config.get_section("sqlalchemy", {}) or {}
+    section_url = sqlalchemy_section.get("sqlalchemy.url")
+    if section_url:
+        return section_url
+
+    raise RuntimeError("No database URL configured for Alembic")
+
+
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode."""
-    url = config.get_main_option("sqlalchemy.url")
+    url = _resolve_database_url()
+    config.set_main_option("sqlalchemy.url", url)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -36,8 +56,14 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode."""
+    url = _resolve_database_url()
+    config.set_main_option("sqlalchemy.url", url)
+
+    section = config.get_section(config.config_ini_section, {}) or {}
+    section["sqlalchemy.url"] = url
+
     connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
+        section,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )

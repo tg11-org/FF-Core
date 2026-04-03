@@ -5,21 +5,32 @@ from typing import Dict, Any, Optional
 from datetime import datetime
 from uuid import UUID
 import json
+import logging
+
+import redis
 
 from sqlalchemy.orm import Session
 
 from app.db.models import JobType, Job, JobStatus
+from app.core.config import settings
 
 
-class QueueProducerStub:
-    """
-    Stub for enqueueing jobs to queue/broker.
-    Later will be implemented with Redis or RabbitMQ.
-    """
+logger = logging.getLogger(__name__)
 
-    def __init__(self) -> None:
-        """Initialize queue producer."""
-        pass
+
+class RedisQueueProducer:
+    """Redis queue producer compatible with Pulse queue contracts."""
+
+    def __init__(self, queue_url: str) -> None:
+        """Initialize Redis client lazily from QUEUE_URL."""
+        self.queue_url = queue_url
+        self._client: Optional[redis.Redis] = None
+
+    def _client_or_create(self) -> redis.Redis:
+        """Get or create Redis client."""
+        if self._client is None:
+            self._client = redis.Redis.from_url(self.queue_url, decode_responses=True)
+        return self._client
 
     def enqueue_job(
         self,
@@ -40,12 +51,22 @@ class QueueProducerStub:
         Returns:
             True if successfully enqueued, False otherwise.
         """
-        # TODO: Implement with actual queue backend
-        # For now, just log
-        print(
-            f"[QUEUE STUB] Enqueued job {job_id} type={job_type} payload={json.dumps(payload)}"
-        )
-        return True
+        try:
+            client = self._client_or_create()
+            queue_key = f"pulse:queue:{job_type}"
+            instance_id = payload.get("instance_id")
+            message = {
+                "id": job_id,
+                "type": job_type,
+                "instance_id": instance_id,
+                "payload": payload,
+            }
+            client.rpush(queue_key, json.dumps(message))
+            logger.info("Enqueued job %s to %s", job_id, queue_key)
+            return True
+        except Exception as exc:
+            logger.error("Failed to enqueue job %s (%s): %s", job_id, job_type, exc)
+            return False
 
     def dequeue_job(self, queue_name: str) -> Optional[Dict[str, Any]]:
         """
@@ -57,12 +78,19 @@ class QueueProducerStub:
         Returns:
             Job payload dict or None if queue is empty.
         """
-        # TODO: Implement with actual queue backend
-        return None
+        try:
+            client = self._client_or_create()
+            value = client.lpop(queue_name)
+            if value is None:
+                return None
+            return json.loads(value)
+        except Exception as exc:
+            logger.error("Failed to dequeue job from %s: %s", queue_name, exc)
+            return None
 
 
 # Global queue producer instance
-queue_producer = QueueProducerStub()
+queue_producer = RedisQueueProducer(settings.QUEUE_URL)
 
 
 JOB_PRIORITY = {
