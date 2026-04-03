@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Instance, Job, Plan, InstanceStatus, JobStatus, JobType
 from app.services.scheduler import scheduler_service
-from app.services.jobs import enqueue_provision_job
+from app.services.jobs import enqueue_instance_operation, build_instance_job_payload
 
 
 class InstanceService:
@@ -44,6 +44,15 @@ class InstanceService:
         if not plan:
             raise ValueError(f"Plan {plan_id} not found")
 
+        # Enforce per-account hostname uniqueness for active resources.
+        existing = (
+            db.query(Instance)
+            .filter(Instance.account_id == account_id, Instance.hostname == hostname)
+            .first()
+        )
+        if existing and existing.status not in (InstanceStatus.DELETED, InstanceStatus.DELETING):
+            raise ValueError(f"Hostname '{hostname}' is already in use")
+
         # Select node for placement
         node = scheduler_service.select_node(db, plan)
         if not node:
@@ -54,7 +63,7 @@ class InstanceService:
             account_id=account_id,
             plan_id=plan_id,
             node_id=node.id,
-            kind="vm",  # TODO: Allow plan to specify kind
+            kind=plan.instance_type if plan.instance_type in ("vm", "ct") else "vm",
             hostname=hostname,
             status=InstanceStatus.PROVISIONING,
             vcpu=plan.vcpu,
@@ -69,22 +78,24 @@ class InstanceService:
             instance_id=instance.id,
             type=JobType.PROVISION_INSTANCE,
             status=JobStatus.QUEUED,
-            payload_json={
-                "plan_id": str(plan_id),
-                "node_id": str(node.id),
-                "hostname": hostname,
-            },
+            payload_json=build_instance_job_payload(
+                operation=JobType.PROVISION_INSTANCE,
+                instance_id=str(instance.id),
+                account_id=str(account_id),
+                plan_id=str(plan_id),
+                node_id=str(node.id),
+                hostname=hostname,
+                kind=instance.kind,
+            ),
         )
         db.add(job)
         db.flush()
 
         # Enqueue job to queue/broker
-        enqueue_provision_job(
+        enqueue_instance_operation(
             job_id=str(job.id),
-            instance_id=str(instance.id),
-            plan_id=str(plan_id),
-            node_id=str(node.id),
-            hostname=hostname,
+            operation=JobType.PROVISION_INSTANCE,
+            payload=job.payload_json,
         )
 
         # Commit transaction
@@ -179,20 +190,20 @@ class InstanceService:
             instance_id=instance.id,
             type=JobType.DELETE_INSTANCE,
             status=JobStatus.QUEUED,
-            payload_json={
-                "instance_id": str(instance_id),
-            },
+            payload_json=build_instance_job_payload(
+                operation=JobType.DELETE_INSTANCE,
+                instance_id=str(instance_id),
+                account_id=str(account_id),
+                provider_ref=instance.provider_ref,
+            ),
         )
         db.add(job)
         db.commit()
 
-        # Enqueue to queue
-        from app.services.jobs import queue_producer
-        queue_producer.enqueue_job(
+        enqueue_instance_operation(
             job_id=str(job.id),
-            job_type="delete_instance",
-            payload={"instance_id": str(instance_id)},
-            priority=1,
+            operation=JobType.DELETE_INSTANCE,
+            payload=job.payload_json,
         )
 
         return job
@@ -226,17 +237,20 @@ class InstanceService:
             instance_id=instance.id,
             type=JobType.START_INSTANCE,
             status=JobStatus.QUEUED,
-            payload_json={"instance_id": str(instance_id)},
+            payload_json=build_instance_job_payload(
+                operation=JobType.START_INSTANCE,
+                instance_id=str(instance_id),
+                account_id=str(account_id),
+                provider_ref=instance.provider_ref,
+            ),
         )
         db.add(job)
         db.commit()
 
-        from app.services.jobs import queue_producer
-        queue_producer.enqueue_job(
+        enqueue_instance_operation(
             job_id=str(job.id),
-            job_type="start_instance",
-            payload={"instance_id": str(instance_id)},
-            priority=2,
+            operation=JobType.START_INSTANCE,
+            payload=job.payload_json,
         )
 
         return job
@@ -270,17 +284,20 @@ class InstanceService:
             instance_id=instance.id,
             type=JobType.STOP_INSTANCE,
             status=JobStatus.QUEUED,
-            payload_json={"instance_id": str(instance_id)},
+            payload_json=build_instance_job_payload(
+                operation=JobType.STOP_INSTANCE,
+                instance_id=str(instance_id),
+                account_id=str(account_id),
+                provider_ref=instance.provider_ref,
+            ),
         )
         db.add(job)
         db.commit()
 
-        from app.services.jobs import queue_producer
-        queue_producer.enqueue_job(
+        enqueue_instance_operation(
             job_id=str(job.id),
-            job_type="stop_instance",
-            payload={"instance_id": str(instance_id)},
-            priority=2,
+            operation=JobType.STOP_INSTANCE,
+            payload=job.payload_json,
         )
 
         return job
@@ -314,20 +331,81 @@ class InstanceService:
             instance_id=instance.id,
             type=JobType.REBOOT_INSTANCE,
             status=JobStatus.QUEUED,
-            payload_json={"instance_id": str(instance_id)},
+            payload_json=build_instance_job_payload(
+                operation=JobType.REBOOT_INSTANCE,
+                instance_id=str(instance_id),
+                account_id=str(account_id),
+                provider_ref=instance.provider_ref,
+            ),
         )
         db.add(job)
         db.commit()
 
-        from app.services.jobs import queue_producer
-        queue_producer.enqueue_job(
+        enqueue_instance_operation(
             job_id=str(job.id),
-            job_type="reboot_instance",
-            payload={"instance_id": str(instance_id)},
-            priority=2,
+            operation=JobType.REBOOT_INSTANCE,
+            payload=job.payload_json,
         )
 
         return job
+
+    @staticmethod
+    def get_instance_internal(
+        db: Session,
+        instance_id: UUID,
+    ) -> Optional[Instance]:
+        """
+        Get instance by ID (internal - no ownership check).
+
+        Used by Pulse and internal services to fetch instance details.
+
+        Args:
+            db: Database session
+            instance_id: Instance ID
+
+        Returns:
+            Instance or None if not found
+        """
+        return db.query(Instance).filter(Instance.id == instance_id).first()
+
+    @staticmethod
+    def update_instance(
+        db: Session,
+        instance_id: UUID,
+        status: Optional[str] = None,
+        provider_ref: Optional[str] = None,
+        primary_ip: Optional[str] = None,
+    ) -> Instance:
+        """
+        Update instance status and details (internal endpoint for Pulse).
+
+        Args:
+            db: Database session
+            instance_id: Instance ID
+            status: New status
+            provider_ref: Provider reference (VMID/CTID)
+            primary_ip: Primary IP address
+
+        Returns:
+            Updated Instance
+
+        Raises:
+            ValueError: If instance not found
+        """
+        instance = db.query(Instance).filter(Instance.id == instance_id).first()
+        if not instance:
+            raise ValueError(f"Instance {instance_id} not found")
+
+        if status is not None:
+            instance.status = status
+        if provider_ref is not None:
+            instance.provider_ref = provider_ref
+        if primary_ip is not None:
+            instance.primary_ip = primary_ip
+
+        db.add(instance)
+        db.commit()
+        return instance
 
 
 instance_service = InstanceService()

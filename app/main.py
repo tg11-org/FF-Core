@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.config import settings
-from app.api.routes import health, auth, instances
+from app.api.routes import health, auth, instances, internal
 from app.db import models  # noqa: F401 - Ensure models are imported for migration
 
 # Create FastAPI app
@@ -28,6 +28,7 @@ app.add_middleware(
 app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(instances.router)
+app.include_router(internal.router)
 
 
 @app.get("/")
